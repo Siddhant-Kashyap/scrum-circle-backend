@@ -4,7 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 
 const wss = new WebSocket.Server({ port: 8080 });
 
-// In-memory room structure: { [roomCode]: { users: [{ id, name, card }], sockets: Set<WebSocket>, revealed: boolean, hostId: string } }
+// In-memory room structure: { [roomCode]: { users: [{ id, name, card }], sockets: Set<WebSocket>, revealed: boolean, hostId: string, taskCode: string } }
 const rooms = {};
 function broadcastRoom(roomCode) {
   const room = rooms[roomCode];
@@ -43,6 +43,15 @@ function broadcastReset(roomCode) {
   }
 }
 
+function broadcastTaskCode(roomCode, taskCode) {
+  const room = rooms[roomCode];
+  if (!room) return;
+  const message = JSON.stringify({ type: 'taskCodeUpdated', taskCode });
+  for (const ws of room.sockets) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(message);
+  }
+}
+
 wss.on('connection', (ws) => {
   let currentRoom = null;
   let userId = uuidv4();
@@ -53,22 +62,24 @@ wss.on('connection', (ws) => {
       const data = JSON.parse(msg);
       if (data.type === 'createRoom') {
         const code = data.roomCode;
-        if (!rooms[code]) rooms[code] = { users: [], sockets: new Set(), revealed: false, hostId: userId };
+        if (!rooms[code]) rooms[code] = { users: [], sockets: new Set(), revealed: false, hostId: userId, taskCode: 'TASK-1234' };
         currentRoom = code;
         rooms[code].sockets.add(ws);
         ws.send(JSON.stringify({ type: 'roomCreated', roomCode: code }));
         ws.send(JSON.stringify({ type: 'userId', userId }));
         ws.send(JSON.stringify({ type: 'host', hostId: userId }));
+        ws.send(JSON.stringify({ type: 'taskCodeUpdated', taskCode: rooms[code].taskCode }));
       } else if (data.type === 'joinRoom') {
         const code = data.roomCode;
         const name = data.name;
-        if (!rooms[code]) rooms[code] = { users: [], sockets: new Set(), revealed: false, hostId: null };
+        if (!rooms[code]) rooms[code] = { users: [], sockets: new Set(), revealed: false, hostId: null, taskCode: 'TASK-1234' };
         currentRoom = code;
         userName = name;
         rooms[code].users.push({ id: userId, name });
         rooms[code].sockets.add(ws);
         console.log(`[JOIN] Room: ${code} | User: ${name} (${userId}) joined`);
         ws.send(JSON.stringify({ type: 'userId', userId }));
+        ws.send(JSON.stringify({ type: 'taskCodeUpdated', taskCode: rooms[code].taskCode }));
         
         // If this room has no host yet, or if this user was the original creator, make them host
         if (!rooms[code].hostId) {
@@ -107,6 +118,15 @@ wss.on('connection', (ws) => {
           room.users.forEach(user => user.card = undefined);
           console.log(`[RESET] Room: ${code} | All votes reset for new round`);
           broadcastReset(code);
+        }
+      } else if (data.type === 'updateTaskCode') {
+        const code = data.roomCode;
+        const { taskCode } = data;
+        const room = rooms[code];
+        if (room) {
+          room.taskCode = taskCode;
+          console.log(`[TASK] Room: ${code} | Task code updated to: ${taskCode}`);
+          broadcastTaskCode(code, taskCode);
         }
       }
     } catch (e) {
